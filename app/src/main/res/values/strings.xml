@@ -1,7 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools">
 
-    <string name="app_name">Syncthing-Fork</string>
+    <string name="app_name">码传</string>
+
+    <!-- Pickup quick transfer (码传取件码) -->
+    <string name="pickup_send_title">发文件</string>
+    <string name="pickup_receive_title">扫码取件</string>
+    <string name="pickup_send_ready">选择要发送的文件(APK、照片、文档都可以)。</string>
+    <string name="pickup_send_pick_files">选择文件并生成取件码</string>
+    <string name="pickup_send_preparing">正在准备文件…</string>
+    <string name="pickup_send_code_label">取件码(人工核对用,扫码即传)</string>
+    <string name="pickup_send_wait_scan">把二维码给对方扫一下,等待对方连接…</string>
+    <string name="pickup_send_connecting">对方已连接,准备传输…</string>
+    <string name="pickup_send_transferring">对方接收中:%1$d%%</string>
+    <string name="pickup_send_delivered">已送达!正在自动清理临时数据…</string>
+    <string name="pickup_send_clean_done">完成:文件已送达,临时文件夹与配对已自动清理。</string>
+    <string name="pickup_send_timeout">30 分钟无人扫码,已自动取消并清理。</string>
+    <string name="pickup_send_cancelled">已取消并清理。</string>
+    <string name="pickup_send_files_label">待传文件:</string>
+    <string name="pickup_cancel_cleanup">取消并清理</string>
+    <string name="pickup_receive_title_scan">对准对方的取件二维码</string>
+    <string name="pickup_receive_invalid_code">这不是有效的取件码,请扫发送方「码传」生成的二维码。</string>
+    <string name="pickup_receive_storage_needed">需要「所有文件访问」权限才能保存文件,请先授权后重试。</string>
+    <string name="pickup_receive_connecting">正在连接发送方…</string>
+    <string name="pickup_receive_transferring_wait">连接成功,等待文件…</string>
+    <string name="pickup_receive_transferring">接收中:%1$d%%</string>
+    <string name="pickup_receive_progress_detail">%1$s / %2$s</string>
+    <string name="pickup_receive_done">已收到 %1$d 个文件,保存在 Download/QRDrop。</string>
+    <string name="pickup_receive_done_cleanup">完成并清理</string>
+    <string name="pickup_receive_rescan">重新扫码</string>
+    <string name="pickup_receive_cleaned">已清理临时配置,文件保留在 Download/QRDrop。</string>
+    <string name="pickup_error">出错了,请重试。</string>
 
     <string name="app_description">An open, trustworthy and decentralized file synchronization application.</string>
 

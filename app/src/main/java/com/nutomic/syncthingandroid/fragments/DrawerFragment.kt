@@ -21,10 +21,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ExitToApp
 import androidx.compose.material.icons.automirrored.outlined.ViewQuilt
 import androidx.compose.material.icons.outlined.Autorenew
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ImportExport
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,6 +65,8 @@ import androidx.fragment.app.Fragment
 
 import com.nutomic.syncthingandroid.R
 import com.nutomic.syncthingandroid.activities.MainActivity
+import com.nutomic.syncthingandroid.activities.ReceivePickupActivity
+import com.nutomic.syncthingandroid.activities.SendPickupActivity
 import com.nutomic.syncthingandroid.recentchanges.RecentChangesActivity
 import com.nutomic.syncthingandroid.webgui.WebGuiActivity
 import com.nutomic.syncthingandroid.service.Constants
@@ -169,6 +173,28 @@ private fun DrawerContent(
                             activity.closeDrawer()
                         },
                         modifier = Modifier.focusRequester(firstItemFocusRequester)
+                    )
+                }
+                item {
+                    DrawerItem(
+                        icon = { Icon(Icons.Outlined.Upload, null) },
+                        label = { Text(stringResource(R.string.pickup_send_title)) },
+                        onClick = {
+                            activity.startActivity(Intent(activity, SendPickupActivity::class.java))
+                            activity.closeDrawer()
+                        },
+                        enabled = stServiceRunning,
+                    )
+                }
+                item {
+                    DrawerItem(
+                        icon = { Icon(Icons.Outlined.Download, null) },
+                        label = { Text(stringResource(R.string.pickup_receive_title)) },
+                        onClick = {
+                            activity.startActivity(Intent(activity, ReceivePickupActivity::class.java))
+                            activity.closeDrawer()
+                        },
+                        enabled = stServiceRunning,
                     )
                 }
                 item {

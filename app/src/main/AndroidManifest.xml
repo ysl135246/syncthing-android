@@ -250,6 +250,24 @@
                 android:name="android.support.PARENT_ACTIVITY"
                 android:value="com.nutomic.syncthingandroid.activities.DeviceActivity" />
         </activity>
+        <activity
+            android:name=".activities.SendPickupActivity"
+            android:label="@string/pickup_send_title"
+            android:configChanges="keyboardHidden|orientation|screenSize"
+            android:parentActivityName=".activities.MainActivity">
+            <meta-data
+                android:name="android.support.PARENT_ACTIVITY"
+                android:value=".activities.MainActivity" />
+        </activity>
+        <activity
+            android:name=".activities.ReceivePickupActivity"
+            android:label="@string/pickup_receive_title"
+            android:configChanges="keyboardHidden|orientation|screenSize"
+            android:parentActivityName=".activities.MainActivity">
+            <meta-data
+                android:name="android.support.PARENT_ACTIVITY"
+                android:value=".activities.MainActivity" />
+        </activity>
         <property
             android:name="android.content.MEDIA_CAPABILITIES"
             android:resource="@xml/media_capabilities" />

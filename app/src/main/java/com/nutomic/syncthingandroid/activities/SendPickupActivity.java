@@ -1,0 +1,502 @@
+package com.nutomic.syncthingandroid.activities;
+
+import android.content.ComponentName;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.OpenableColumns;
+import android.view.View;
+import android.widget.Button;
+import android.widget.ImageView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.google.common.collect.ImmutableMap;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.EncodeHintType;
+import com.google.zxing.MultiFormatWriter;
+import com.google.zxing.WriterException;
+import com.google.zxing.common.BitMatrix;
+import com.nutomic.syncthingandroid.R;
+import com.nutomic.syncthingandroid.http.GetRequest;
+import com.nutomic.syncthingandroid.model.Device;
+import com.nutomic.syncthingandroid.model.Folder;
+import com.nutomic.syncthingandroid.service.Constants;
+import com.nutomic.syncthingandroid.service.RestApi;
+import com.nutomic.syncthingandroid.service.SyncthingService;
+import com.nutomic.syncthingandroid.util.PickupUtil;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * "码传" sender page: pick files, generate a temporary send-only folder and
+ * show a pickup QR code. The receiver scans the QR code, both devices pair
+ * automatically and the temporary folder/device entries are removed once
+ * the transfer finished.
+ */
+public class SendPickupActivity extends SyncthingActivity
+        implements SyncthingService.OnServiceStateChangeListener {
+
+    private static final String TAG = "SendPickupActivity";
+
+    private static final int REQ_PICK_FILES = 9001;
+    private static final long POLL_INTERVAL_MS = 3000;
+    private static final long WAIT_TIMEOUT_MS = 30 * 60 * 1000;
+
+    private enum Phase { IDLE, PREPARING, WAITING, TRANSFERRING, DONE }
+
+    private Phase mPhase = Phase.IDLE;
+    private String mFolderId;
+    private String mPickupCode;
+    private String mSenderDeviceId;
+    private String mReceiverDeviceId;
+    private boolean mOutboxHasFiles = false;
+    private boolean mServiceActive = false;
+    private long mWaitDeadline = 0;
+
+    private final List<String> mFileNames = new ArrayList<>();
+    private final Set<String> mPreExistingPending = new HashSet<>();
+
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+
+    private TextView mTvStatus;
+    private TextView mTvCode;
+    private TextView mTvFiles;
+    private ImageView mImgQr;
+    private Button mBtnPick;
+    private Button mBtnCancel;
+
+    private final Runnable mPollTask = new Runnable() {
+        @Override
+        public void run() {
+            pollTick();
+        }
+    };
+
+    private final Runnable mWaitTimeoutTask = new Runnable() {
+        @Override
+        public void run() {
+            cleanupAndFinish(getString(R.string.pickup_send_timeout));
+        }
+    };
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_pickup_send);
+
+        mTvStatus = findViewById(R.id.tv_status);
+        mTvCode = findViewById(R.id.tv_code);
+        mTvFiles = findViewById(R.id.tv_files);
+        mImgQr = findViewById(R.id.img_qr);
+        mBtnPick = findViewById(R.id.btn_pick);
+        mBtnCancel = findViewById(R.id.btn_cancel);
+
+        mBtnPick.setOnClickListener(v -> pickFiles());
+        mBtnCancel.setOnClickListener(v -> cleanupAndFinish(getString(R.string.pickup_send_cancelled)));
+
+        updateUi();
+    }
+
+    @Override
+    public void onServiceConnected(ComponentName componentName, IBinder iBinder) {
+        super.onServiceConnected(componentName, iBinder);
+        getService().registerOnServiceStateChangeListener(this);
+    }
+
+    @Override
+    public void onServiceDisconnected(ComponentName componentName) {
+        if (getService() != null) {
+            getService().unregisterOnServiceStateChangeListener(this);
+        }
+        super.onServiceDisconnected(componentName);
+    }
+
+    @Override
+    public void onServiceStateChange(SyncthingService.State currentState) {
+        mServiceActive = currentState == SyncthingService.State.ACTIVE;
+        if (mServiceActive && mPhase == Phase.IDLE) {
+            mTvStatus.setText(R.string.pickup_send_ready);
+            mBtnPick.setEnabled(true);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        mHandler.removeCallbacks(mPollTask);
+        mHandler.removeCallbacks(mWaitTimeoutTask);
+        if (mPhase == Phase.WAITING) {
+            // Nobody scanned yet, nothing transferred - clean up silently.
+            RestApi api = getApi();
+            if (api != null && mFolderId != null) {
+                api.removeFolder(mFolderId);
+                if (mReceiverDeviceId != null) {
+                    api.removeDevice(mReceiverDeviceId);
+                }
+            }
+            PickupUtil.clearDirectory(PickupUtil.getOutboxDir(this));
+        }
+        if (getService() != null) {
+            getService().unregisterOnServiceStateChangeListener(this);
+        }
+        super.onDestroy();
+    }
+
+    private void updateUi() {
+        boolean idle = mPhase == Phase.IDLE;
+        mBtnPick.setEnabled(idle && mServiceActive && getApi() != null);
+        mBtnCancel.setVisibility(
+                (mPhase == Phase.WAITING || mPhase == Phase.TRANSFERRING) ? View.VISIBLE : View.GONE);
+        mImgQr.setVisibility(mPhase == Phase.WAITING ? View.VISIBLE : View.INVISIBLE);
+        mTvCode.setVisibility(mPhase == Phase.WAITING ? View.VISIBLE : View.GONE);
+    }
+
+    private void pickFiles() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        startActivityForResult(Intent.createChooser(intent,
+                getString(R.string.pickup_send_pick_files)), REQ_PICK_FILES);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_FILES || resultCode != RESULT_OK || data == null) {
+            return;
+        }
+        List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                Uri uri = data.getClipData().getItemAt(i).getUri();
+                if (uri != null) {
+                    uris.add(uri);
+                }
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        if (uris.isEmpty()) {
+            return;
+        }
+        mPhase = Phase.PREPARING;
+        updateUi();
+        mTvStatus.setText(R.string.pickup_send_preparing);
+        copyFilesToOutbox(uris);
+    }
+
+    private void copyFilesToOutbox(final List<Uri> uris) {
+        final File outbox = PickupUtil.getOutboxDir(this);
+        if (outbox == null) {
+            cleanupAndFinish(getString(R.string.pickup_error));
+            return;
+        }
+        PickupUtil.clearDirectory(outbox);
+        mFileNames.clear();
+        new Thread(() -> {
+            try {
+                int index = 0;
+                for (Uri uri : uris) {
+                    String name = queryDisplayName(uri);
+                    if (name == null || name.contains("/") || name.contains("\\")) {
+                        name = "file-" + (++index);
+                    }
+                    File target = new File(outbox, name);
+                    // Avoid overwriting a file with the same name.
+                    int collision = 1;
+                    while (target.exists()) {
+                        String nameOnly = name;
+                        String extension = "";
+                        int dot = name.lastIndexOf('.');
+                        if (dot > 0) {
+                            nameOnly = name.substring(0, dot);
+                            extension = name.substring(dot);
+                        }
+                        target = new File(outbox, nameOnly + " (" + (collision++) + ")" + extension);
+                    }
+                    InputStream in = getContentResolver().openInputStream(uri);
+                    if (in == null) {
+                        continue;
+                    }
+                    BufferedInputStream bin = new BufferedInputStream(in);
+                    BufferedOutputStream bout = new BufferedOutputStream(new FileOutputStream(target));
+                    byte[] buffer = new byte[65536];
+                    int read;
+                    while ((read = bin.read(buffer)) > 0) {
+                        bout.write(buffer, 0, read);
+                    }
+                    bout.flush();
+                    bout.close();
+                    bin.close();
+                    mFileNames.add(name);
+                }
+            } catch (Exception e) {
+                mHandler.post(() -> cleanupAndFinish(getString(R.string.pickup_error)));
+                return;
+            }
+            mHandler.post(this::startPickupFolder);
+        }).start();
+    }
+
+    private String queryDisplayName(Uri uri) {
+        Cursor cursor = getContentResolver().query(uri, null, null, null, null);
+        if (cursor == null) {
+            return null;
+        }
+        try {
+            int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+            if (idx >= 0 && cursor.moveToFirst()) {
+                return cursor.getString(idx);
+            }
+        } finally {
+            cursor.close();
+        }
+        return null;
+    }
+
+    /**
+     * Creates the temporary send-only folder and shows the pickup QR code.
+     * Called on the main thread after all files were copied to the outbox.
+     */
+    private void startPickupFolder() {
+        RestApi api = getApi();
+        if (api == null) {
+            cleanupAndFinish(getString(R.string.pickup_error));
+            return;
+        }
+        try {
+            Device self = api.getLocalDevice();
+            mSenderDeviceId = self.deviceID;
+            mFolderId = PickupUtil.generateFolderId();
+            mPickupCode = PickupUtil.generatePickupCode();
+
+            File outbox = PickupUtil.getOutboxDir(this);
+            mOutboxHasFiles = PickupUtil.countFiles(outbox) > 0;
+
+            Folder folder = new Folder();
+            folder.id = mFolderId;
+            folder.label = "码传-" + mPickupCode;
+            folder.path = outbox.getAbsolutePath();
+            folder.type = Constants.FOLDER_TYPE_SEND_ONLY;
+            folder.addDevice(self);
+            api.addFolder(folder);
+
+            String payload = PickupUtil.buildQrPayload(mSenderDeviceId, mFolderId, mPickupCode);
+            Bitmap qr = generateQrBitmap(payload, 600);
+            if (qr != null) {
+                mImgQr.setImageBitmap(qr);
+            }
+            mTvCode.setText(mPickupCode);
+            mTvFiles.setText(getString(R.string.pickup_send_files_label) + "\n"
+                    + android.text.TextUtils.join("\n", mFileNames));
+
+            mPreExistingPending.clear();
+            mPhase = Phase.WAITING;
+            mWaitDeadline = SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS;
+            mTvStatus.setText(R.string.pickup_send_wait_scan);
+            updateUi();
+            mHandler.removeCallbacks(mPollTask);
+            mHandler.removeCallbacks(mWaitTimeoutTask);
+            mHandler.postDelayed(mPollTask, POLL_INTERVAL_MS);
+            mHandler.postDelayed(mWaitTimeoutTask, WAIT_TIMEOUT_MS);
+        } catch (Exception e) {
+            cleanupAndFinish(getString(R.string.pickup_error));
+        }
+    }
+
+    private void pollTick() {
+        if (mPhase == Phase.WAITING) {
+            if (SystemClock.elapsedRealtime() > mWaitDeadline) {
+                cleanupAndFinish(getString(R.string.pickup_send_timeout));
+                return;
+            }
+            queryPendingDevices();
+        } else if (mPhase == Phase.TRANSFERRING) {
+            queryReceiverCompletion();
+        } else {
+            return;
+        }
+        mHandler.postDelayed(mPollTask, POLL_INTERVAL_MS);
+    }
+
+    /**
+     * Sender side: the receiver adds us as a device and connects. Until we
+     * accept it, it shows up under /rest/cluster/pending/devices. Devices
+     * that were already pending before the pickup started are snapshotted
+     * on the first poll and never auto-accepted.
+     */
+    private void queryPendingDevices() {
+        final RestApi api = getApi();
+        if (api == null || mSenderDeviceId == null) {
+            return;
+        }
+        new GetRequest(this, api.getUrl(), GetRequest.URI_PENDING_DEVICES, api.getApiKey(), null,
+                result -> {
+                    if (mPhase != Phase.WAITING) {
+                        return;
+                    }
+                    try {
+                        JsonObject json = new JsonParser().parse(result).getAsJsonObject();
+                        boolean snapshotTaken = !mPreExistingPending.isEmpty();
+                        Set<String> seenNow = new HashSet<>();
+                        String candidate = null;
+                        for (java.util.Map.Entry<String, JsonElement> entry : json.entrySet()) {
+                            String deviceId = entry.getKey();
+                            if (deviceId == null) {
+                                continue;
+                            }
+                            seenNow.add(deviceId);
+                            if (deviceId.equals(mSenderDeviceId) || mPreExistingPending.contains(deviceId)) {
+                                continue;
+                            }
+                            boolean alreadyConfigured = false;
+                            for (Device d : api.getDevices(false)) {
+                                if (d.deviceID.equals(deviceId)) {
+                                    alreadyConfigured = true;
+                                    break;
+                                }
+                            }
+                            if (!alreadyConfigured && candidate == null) {
+                                candidate = deviceId;
+                            }
+                        }
+                        if (!snapshotTaken) {
+                            mPreExistingPending.addAll(seenNow);
+                        } else if (candidate != null) {
+                            acceptReceiver(candidate);
+                        }
+                    } catch (Exception ignored) {
+                        // Malformed answer - retry on next tick.
+                    }
+                }, error -> { });
+    }
+
+    private void acceptReceiver(String deviceId) {
+        RestApi api = getApi();
+        if (api == null) {
+            return;
+        }
+        mReceiverDeviceId = deviceId;
+        Device receiver = new Device();
+        receiver.deviceID = deviceId;
+        receiver.name = "码传收件人-" + mPickupCode;
+        receiver.addresses = new ArrayList<>(Collections.singletonList("dynamic"));
+        receiver.compression = "metadata";
+        api.updateDevice(receiver);
+
+        Folder folder = api.getFolderByID(mFolderId);
+        if (folder != null) {
+            folder.addDevice(receiver);
+            api.updateFolder(folder);
+        }
+
+        mPhase = Phase.TRANSFERRING;
+        mHandler.removeCallbacks(mWaitTimeoutTask);
+        mImgQr.setVisibility(View.INVISIBLE);
+        mTvCode.setVisibility(View.GONE);
+        mTvStatus.setText(R.string.pickup_send_connecting);
+        if (!mOutboxHasFiles) {
+            // Nothing to transfer - finish immediately.
+            onDelivered();
+        }
+    }
+
+    /**
+     * Sender side: /rest/db/completion tells how much of the folder the
+     * receiver already has. 100% means everything was transferred.
+     */
+    private void queryReceiverCompletion() {
+        final RestApi api = getApi();
+        if (api == null || mReceiverDeviceId == null) {
+            return;
+        }
+        new GetRequest(this, api.getUrl(), GetRequest.URI_DB_COMPLETION, api.getApiKey(),
+                ImmutableMap.of("device", mReceiverDeviceId, "folder", mFolderId),
+                result -> {
+                    if (mPhase != Phase.TRANSFERRING) {
+                        return;
+                    }
+                    try {
+                        JsonObject json = new JsonParser().parse(result).getAsJsonObject();
+                        double completion = json.has("completion")
+                                ? json.get("completion").getAsDouble() : 0;
+                        int percent = (int) Math.min(100, Math.floor(completion));
+                        mTvStatus.setText(getString(R.string.pickup_send_transferring, percent));
+                        if (percent >= 100) {
+                            onDelivered();
+                        }
+                    } catch (Exception ignored) {
+                        // Malformed answer - retry on next tick.
+                    }
+                }, error -> { });
+    }
+
+    private void onDelivered() {
+        mPhase = Phase.DONE;
+        mHandler.removeCallbacks(mPollTask);
+        mHandler.removeCallbacks(mWaitTimeoutTask);
+        mTvStatus.setText(R.string.pickup_send_delivered);
+        mBtnCancel.setVisibility(View.GONE);
+        mHandler.postDelayed(() -> {
+            cleanupConfigAndFiles();
+            mTvStatus.setText(R.string.pickup_send_clean_done);
+            Toast.makeText(this, R.string.pickup_send_clean_done, Toast.LENGTH_LONG).show();
+        }, 3000);
+    }
+
+    private void cleanupConfigAndFiles() {
+        RestApi api = getApi();
+        if (api != null && mFolderId != null) {
+            api.removeFolder(mFolderId);
+            if (mReceiverDeviceId != null) {
+                api.removeDevice(mReceiverDeviceId);
+            }
+        }
+        PickupUtil.clearDirectory(PickupUtil.getOutboxDir(this));
+    }
+
+    private void cleanupAndFinish(String toastMessage) {
+        mHandler.removeCallbacks(mPollTask);
+        mHandler.removeCallbacks(mWaitTimeoutTask);
+        cleanupConfigAndFiles();
+        Toast.makeText(this, toastMessage, Toast.LENGTH_LONG).show();
+        finish();
+    }
+
+    private Bitmap generateQrBitmap(String content, int size) {
+        try {
+            BitMatrix matrix = new MultiFormatWriter().encode(content, BarcodeFormat.QR_CODE,
+                    size, size, ImmutableMap.of(EncodeHintType.MARGIN, 1));
+            Bitmap bitmap = Bitmap.createBitmap(matrix.getWidth(), matrix.getHeight(),
+                    Bitmap.Config.RGB_565);
+            for (int x = 0; x < matrix.getWidth(); x++) {
+                for (int y = 0; y < matrix.getHeight(); y++) {
+                    bitmap.setPixel(x, y, matrix.get(x, y) ? Color.BLACK : Color.WHITE);
+                }
+            }
+            return bitmap;
+        } catch (WriterException e) {
+            return null;
+        }
+    }
+}
