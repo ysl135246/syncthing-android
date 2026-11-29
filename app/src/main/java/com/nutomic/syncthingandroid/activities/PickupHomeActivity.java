@@ -68,7 +68,7 @@ public class PickupHomeActivity extends SyncthingActivity
                     .putBoolean(Constants.PREF_RUN_ON_ROAMING, true)
                     .putBoolean(Constants.PREF_RUN_IN_FLIGHT_MODE, true)
                     .putBoolean(Constants.PREF_RESPECT_BATTERY_SAVING, false)
-                    .putString(Constants.PREF_POWER_SOURCE, Constants.CHARGER_BATTERY)
+                    .putString(Constants.PREF_POWER_SOURCE, Constants.PowerSource.CHARGER_BATTERY)
                     .apply();
 
             Button btnSend = findViewById(R.id.btn_send);
