@@ -1,6 +1,5 @@
 package com.nutomic.syncthingandroid.activities;
 
-import android.content.ComponentName;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -8,7 +7,6 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.IBinder;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
@@ -52,6 +50,10 @@ import java.util.Set;
  * show a pickup QR code. The receiver scans the QR code, both devices pair
  * automatically and the temporary folder/device entries are removed once
  * the transfer finished.
+ *
+ * The pick button is usable immediately - it does not wait for the sync
+ * engine. If the engine is still starting when the files are ready, the
+ * temporary folder is created as soon as the engine becomes available.
  */
 public class SendPickupActivity extends SyncthingActivity
         implements SyncthingService.OnServiceStateChangeListener {
@@ -70,7 +72,7 @@ public class SendPickupActivity extends SyncthingActivity
     private String mSenderDeviceId;
     private String mReceiverDeviceId;
     private boolean mOutboxHasFiles = false;
-    private boolean mServiceActive = false;
+    private boolean mPendingStart = false;
     private long mWaitDeadline = 0;
 
     private final List<String> mFileNames = new ArrayList<>();
@@ -113,8 +115,6 @@ public class SendPickupActivity extends SyncthingActivity
 
         mBtnPick.setOnClickListener(v -> pickFiles());
         mBtnCancel.setOnClickListener(v -> cleanupAndFinish(getString(R.string.pickup_send_cancelled)));
-
-        updateUi();
     }
 
     @Override
@@ -133,10 +133,9 @@ public class SendPickupActivity extends SyncthingActivity
 
     @Override
     public void onServiceStateChange(SyncthingService.State currentState) {
-        mServiceActive = currentState == SyncthingService.State.ACTIVE;
-        if (mServiceActive && mPhase == Phase.IDLE) {
-            mTvStatus.setText(R.string.pickup_send_ready);
-            mBtnPick.setEnabled(true);
+        if (currentState == SyncthingService.State.ACTIVE && mPendingStart) {
+            mPendingStart = false;
+            startPickupFolder();
         }
     }
 
@@ -159,15 +158,6 @@ public class SendPickupActivity extends SyncthingActivity
             getService().unregisterOnServiceStateChangeListener(this);
         }
         super.onDestroy();
-    }
-
-    private void updateUi() {
-        boolean idle = mPhase == Phase.IDLE;
-        mBtnPick.setEnabled(idle && mServiceActive && getApi() != null);
-        mBtnCancel.setVisibility(
-                (mPhase == Phase.WAITING || mPhase == Phase.TRANSFERRING) ? View.VISIBLE : View.GONE);
-        mImgQr.setVisibility(mPhase == Phase.WAITING ? View.VISIBLE : View.INVISIBLE);
-        mTvCode.setVisibility(mPhase == Phase.WAITING ? View.VISIBLE : View.GONE);
     }
 
     private void pickFiles() {
@@ -279,9 +269,14 @@ public class SendPickupActivity extends SyncthingActivity
      * Called on the main thread after all files were copied to the outbox.
      */
     private void startPickupFolder() {
+        if (mPhase != Phase.PREPARING) {
+            return;
+        }
         RestApi api = getApi();
         if (api == null) {
-            cleanupAndFinish(getString(R.string.pickup_error));
+            // Engine is still starting - retry once it becomes active.
+            mPendingStart = true;
+            mTvStatus.setText(R.string.pickup_engine_starting);
             return;
         }
         try {
@@ -481,6 +476,15 @@ public class SendPickupActivity extends SyncthingActivity
         cleanupConfigAndFiles();
         Toast.makeText(this, toastMessage, Toast.LENGTH_LONG).show();
         finish();
+    }
+
+    private void updateUi() {
+        boolean idle = mPhase == Phase.IDLE;
+        mBtnPick.setEnabled(idle);
+        mBtnCancel.setVisibility(
+                (mPhase == Phase.WAITING || mPhase == Phase.TRANSFERRING) ? View.VISIBLE : View.GONE);
+        mImgQr.setVisibility(mPhase == Phase.WAITING ? View.VISIBLE : View.INVISIBLE);
+        mTvCode.setVisibility(mPhase == Phase.WAITING ? View.VISIBLE : View.GONE);
     }
 
     private Bitmap generateQrBitmap(String content, int size) {

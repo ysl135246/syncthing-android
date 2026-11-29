@@ -1,34 +1,28 @@
 package com.nutomic.syncthingandroid.activities;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
-import android.util.Log;
 import android.widget.Button;
 import android.widget.TextView;
 
-import androidx.appcompat.app.AlertDialog;
+import androidx.preference.PreferenceManager;
 
 import com.nutomic.syncthingandroid.R;
 import com.nutomic.syncthingandroid.onboarding.OnboardingActivity;
+import com.nutomic.syncthingandroid.service.Constants;
 import com.nutomic.syncthingandroid.service.SyncthingService;
 import com.nutomic.syncthingandroid.util.PermissionUtil;
-
-import java.io.File;
-import java.io.FileWriter;
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.Locale;
 
 /**
  * "码传" home screen: the simple send/receive entry point shown on app
  * launch. The full Syncthing folder-sync UI stays available behind the
  * "advanced mode" entry for power users.
  *
- * This activity also carries a lightweight crash reporter: any uncaught
- * exception in the app process is appended to Download/qrdrop_crash.txt so
- * startup problems can be diagnosed on real devices.
+ * Also carries a lightweight crash reporter: uncaught exceptions are
+ * appended to Download/qrdrop_crash.txt so startup problems can be
+ * diagnosed on real devices.
  */
 public class PickupHomeActivity extends ThemedAppCompatActivity {
 
@@ -44,6 +38,15 @@ public class PickupHomeActivity extends ThemedAppCompatActivity {
         super.onCreate(savedInstanceState);
         try {
             setContentView(R.layout.activity_pickup_home);
+
+            // 码传's core use case is remote transfer over mobile data. The
+            // upstream defaults are "WiFi only", which would keep the sync
+            // engine from ever starting on a mobile-data-only device.
+            SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
+            sp.edit()
+                    .putBoolean(Constants.PREF_RUN_ON_WIFI, true)
+                    .putBoolean(Constants.PREF_RUN_ON_MOBILE_DATA, true)
+                    .apply();
 
             Button btnSend = findViewById(R.id.btn_send);
             Button btnReceive = findViewById(R.id.btn_receive);
@@ -77,20 +80,21 @@ public class PickupHomeActivity extends ThemedAppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        // Reset the handler so it never dangles past this process component.
         Thread.setDefaultUncaughtExceptionHandler(null);
         super.onDestroy();
     }
 
     /**
      * Mirror of MainActivity: make sure the sync service is running so the
-     * pickup pages can bind to it. Uses plain startService (the bound
-     * service is what the pickup pages need; this avoids the
-     * startForegroundService 5-second call contract entirely).
+     * pickup pages can bind to it.
      */
     private void startSyncService() {
         Intent serviceIntent = new Intent(this, SyncthingService.class);
-        startService(serviceIntent);
+        if (Build.VERSION.SDK_INT >= 26) {
+            startForegroundService(serviceIntent);
+        } else {
+            startService(serviceIntent);
+        }
     }
 
     private void installCrashHandler() {

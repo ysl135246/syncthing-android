@@ -39,6 +39,10 @@ import java.util.Collections;
  * "码传" receiver page: scan the sender's pickup QR code, automatically
  * accept the sender as device and the offered folder, receive the files
  * into Download/QRDrop and clean up the temporary config afterwards.
+ *
+ * Scanning starts immediately without waiting for the sync engine. If the
+ * engine is still starting when the QR code was scanned, the pairing is
+ * retried as soon as the engine becomes available.
  */
 public class ReceivePickupActivity extends SyncthingActivity
         implements SyncthingService.OnServiceStateChangeListener {
@@ -52,6 +56,7 @@ public class ReceivePickupActivity extends SyncthingActivity
 
     private Phase mPhase = Phase.IDLE;
     private boolean mScanStarted = false;
+    private boolean mPendingPickup = false;
     private PickupUtil.PickupPayload mPayload;
     private String mSenderDeviceId;
 
@@ -83,6 +88,9 @@ public class ReceivePickupActivity extends SyncthingActivity
 
         mBtnDone.setOnClickListener(v -> cleanupConfig());
         mBtnRescan.setOnClickListener(v -> startScanner());
+
+        // Scanning does not need the sync engine - start right away.
+        startScanner();
     }
 
     @Override
@@ -101,9 +109,9 @@ public class ReceivePickupActivity extends SyncthingActivity
 
     @Override
     public void onServiceStateChange(SyncthingService.State currentState) {
-        if (currentState == SyncthingService.State.ACTIVE && !mScanStarted) {
-            mScanStarted = true;
-            startScanner();
+        if (currentState == SyncthingService.State.ACTIVE && mPendingPickup) {
+            mPendingPickup = false;
+            startPickup();
         }
     }
 
@@ -155,15 +163,20 @@ public class ReceivePickupActivity extends SyncthingActivity
     }
 
     private void startPickup() {
-        RestApi api = getApi();
-        if (api == null || mPayload == null) {
-            mTvStatus.setText(R.string.pickup_error);
-            mBtnRescan.setVisibility(View.VISIBLE);
+        if (mPayload == null || mPhase == Phase.CONNECTING || mPhase == Phase.TRANSFERRING) {
             return;
         }
         if (!hasStoragePermission()) {
             mTvStatus.setText(R.string.pickup_receive_storage_needed);
             mBtnRescan.setVisibility(View.VISIBLE);
+            return;
+        }
+        RestApi api = getApi();
+        if (api == null) {
+            // Engine is still starting - retry once it becomes active.
+            mPendingPickup = true;
+            mPhase = Phase.CONNECTING;
+            mTvStatus.setText(R.string.pickup_engine_starting);
             return;
         }
         try {
