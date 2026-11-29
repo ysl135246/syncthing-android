@@ -57,12 +57,18 @@ public class PickupHomeActivity extends SyncthingActivity
             setContentView(R.layout.activity_pickup_home);
 
             // 码传's core use case is remote transfer over mobile data. The
-            // upstream defaults are "WiFi only", which would keep the sync
-            // engine from ever starting on a mobile-data-only device.
+            // upstream defaults are "WiFi only" + "no metered WiFi" + "respect
+            // battery saver", which make the engine sleep on hotspots/power
+            // saving. 码传 needs the engine ready on ANY network.
             SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(this);
             sp.edit()
                     .putBoolean(Constants.PREF_RUN_ON_WIFI, true)
                     .putBoolean(Constants.PREF_RUN_ON_MOBILE_DATA, true)
+                    .putBoolean(Constants.PREF_RUN_ON_METERED_WIFI, true)
+                    .putBoolean(Constants.PREF_RUN_ON_ROAMING, true)
+                    .putBoolean(Constants.PREF_RUN_IN_FLIGHT_MODE, true)
+                    .putBoolean(Constants.PREF_RESPECT_BATTERY_SAVING, false)
+                    .putString(Constants.PREF_POWER_SOURCE, Constants.CHARGER_BATTERY)
                     .apply();
 
             Button btnSend = findViewById(R.id.btn_send);
