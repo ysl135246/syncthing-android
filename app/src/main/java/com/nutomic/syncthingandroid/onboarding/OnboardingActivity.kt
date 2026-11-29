@@ -22,7 +22,7 @@ import java.io.Serializable
 import androidx.lifecycle.lifecycleScope
 import com.nutomic.syncthingandroid.R
 import com.nutomic.syncthingandroid.SyncthingApp
-import com.nutomic.syncthingandroid.activities.MainActivity
+import com.nutomic.syncthingandroid.activities.PickupHomeActivity
 import com.nutomic.syncthingandroid.activities.ThemedAppCompatActivity
 import com.nutomic.syncthingandroid.webgui.WebGuiActivity
 import com.nutomic.syncthingandroid.service.Constants
@@ -309,7 +309,7 @@ class OnboardingActivity : ThemedAppCompatActivity() {
 
     fun startApp() {
         val startIntoWebGui = prefs.getBoolean(Constants.PREF_START_INTO_WEB_GUI, false)
-        val mainIntent = Intent(this, MainActivity::class.java)
+        val mainIntent = Intent(this, PickupHomeActivity::class.java)
 
         /*
          * In case start_into_web_gui option is enabled, start both activities
