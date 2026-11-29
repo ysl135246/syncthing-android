@@ -71,6 +71,7 @@ public class SendPickupActivity extends SyncthingActivity
     private String mReceiverDeviceId;
     private boolean mOutboxHasFiles = false;
     private boolean mPendingStart = false;
+    private long mEngineWaitStart = 0;
     private long mWaitDeadline = 0;
 
     private final List<String> mFileNames = new ArrayList<>();
@@ -96,6 +97,21 @@ public class SendPickupActivity extends SyncthingActivity
         @Override
         public void run() {
             cleanupAndFinish(getString(R.string.pickup_send_timeout));
+        }
+    };
+
+    private final Runnable mEngineTick = new Runnable() {
+        @Override
+        public void run() {
+            if (mPhase != Phase.PREPARING || !mPendingStart) {
+                return;
+            }
+            long secs = (SystemClock.elapsedRealtime() - mEngineWaitStart) / 1000;
+            String stateName = (getService() != null)
+                    ? getService().getCurrentState().toString() : "UNKNOWN";
+            mTvStatus.setText(getString(R.string.pickup_engine_starting_elapsed, secs, stateName));
+            startPickupFolder();
+            mHandler.postDelayed(this, 1000);
         }
     };
 
@@ -141,6 +157,7 @@ public class SendPickupActivity extends SyncthingActivity
     protected void onDestroy() {
         mHandler.removeCallbacks(mPollTask);
         mHandler.removeCallbacks(mWaitTimeoutTask);
+        mHandler.removeCallbacks(mEngineTick);
         if (mPhase == Phase.WAITING) {
             // Nobody scanned yet, nothing transferred - clean up silently.
             cleanupConfigAndFiles();
@@ -267,9 +284,14 @@ public class SendPickupActivity extends SyncthingActivity
         }
         RestApi api = getApi();
         if (api == null) {
-            // Engine is still starting - retry once it becomes active.
+            // Engine is still starting - retry every second until it is up.
             mPendingStart = true;
-            mTvStatus.setText(R.string.pickup_engine_starting);
+            if (mEngineWaitStart == 0) {
+                mEngineWaitStart = SystemClock.elapsedRealtime();
+                mTvStatus.setText(R.string.pickup_engine_starting);
+            }
+            mHandler.removeCallbacks(mEngineTick);
+            mHandler.postDelayed(mEngineTick, 1000);
             return;
         }
         mPreExistingPending.clear();

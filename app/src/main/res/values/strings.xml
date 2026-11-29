@@ -31,6 +31,7 @@
     <string name="pickup_receive_rescan">重新扫码</string>
     <string name="pickup_receive_cleaned">已清理临时配置,文件保留在 Download/QRDrop。</string>
     <string name="pickup_error">出错了,请重试。</string>
+    <string name="pickup_engine_starting_elapsed">同步引擎启动中(已等待 %1$d 秒)· 内核状态:%2$s</string>
     <string name="pickup_engine_starting">同步引擎启动中,请稍候…</string>
     <string name="pickup_home_send">发文件</string>
     <string name="pickup_home_receive">扫码取件</string>

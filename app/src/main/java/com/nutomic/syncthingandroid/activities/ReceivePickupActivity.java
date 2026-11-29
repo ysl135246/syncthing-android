@@ -56,6 +56,7 @@ public class ReceivePickupActivity extends SyncthingActivity
 
     private Phase mPhase = Phase.IDLE;
     private boolean mPendingPickup = false;
+    private long mEngineWaitStart = 0;
     private PickupUtil.PickupPayload mPayload;
     private String mSenderDeviceId;
 
@@ -71,6 +72,21 @@ public class ReceivePickupActivity extends SyncthingActivity
         @Override
         public void run() {
             pollTick();
+        }
+    };
+
+    private final Runnable mEngineTick = new Runnable() {
+        @Override
+        public void run() {
+            if (mPhase != Phase.CONNECTING || !mPendingPickup) {
+                return;
+            }
+            long secs = (SystemClock.elapsedRealtime() - mEngineWaitStart) / 1000;
+            String stateName = (getService() != null)
+                    ? getService().getCurrentState().toString() : "UNKNOWN";
+            mTvStatus.setText(getString(R.string.pickup_engine_starting_elapsed, secs, stateName));
+            startPickup();
+            mHandler.postDelayed(this, 1000);
         }
     };
 
@@ -90,6 +106,16 @@ public class ReceivePickupActivity extends SyncthingActivity
 
         // Scanning does not need the sync engine - start right away.
         startScanner();
+    }
+
+    private void kickEngineWaitTicker() {
+        if (mEngineWaitStart == 0) {
+            mEngineWaitStart = SystemClock.elapsedRealtime();
+            mTvStatus.setText(R.string.pickup_engine_starting);
+            mProgressBar.setIndeterminate(true);
+        }
+        mHandler.removeCallbacks(mEngineTick);
+        mHandler.postDelayed(mEngineTick, 1000);
     }
 
     @Override
@@ -117,6 +143,7 @@ public class ReceivePickupActivity extends SyncthingActivity
     @Override
     protected void onDestroy() {
         mHandler.removeCallbacks(mPollTask);
+        mHandler.removeCallbacks(mEngineTick);
         // Transfers keep running in the service even if this page is closed.
         if (getService() != null) {
             getService().unregisterOnServiceStateChangeListener(this);
@@ -173,10 +200,10 @@ public class ReceivePickupActivity extends SyncthingActivity
         }
         RestApi api = getApi();
         if (api == null) {
-            // Engine is still starting - retry once it becomes active.
+            // Engine is still starting - retry every second until it is up.
             mPendingPickup = true;
             mPhase = Phase.CONNECTING;
-            mTvStatus.setText(R.string.pickup_engine_starting);
+            kickEngineWaitTicker();
             return;
         }
         try {
@@ -194,6 +221,7 @@ public class ReceivePickupActivity extends SyncthingActivity
 
         mPhase = Phase.CONNECTING;
         mTvStatus.setText(R.string.pickup_receive_connecting);
+        mProgressBar.setIndeterminate(false);
 
         mSenderDeviceId = mPayload.senderDeviceId;
         Device sender = new Device();
