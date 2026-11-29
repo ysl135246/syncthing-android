@@ -48,6 +48,7 @@ public class PickupHomeActivity extends SyncthingActivity
     private static String sLastCrash = null;
     private static boolean sCrashDialogShown = false;
     private static boolean sOrphanSweepDone = false;
+    private int mTitleTaps = 0;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -78,6 +79,17 @@ public class PickupHomeActivity extends SyncthingActivity
             btnSend.setOnClickListener(v -> startActivity(new Intent(this, SendPickupActivity.class)));
             btnReceive.setOnClickListener(v -> startActivity(new Intent(this, ReceivePickupActivity.class)));
             btnAdvanced.setOnClickListener(v -> startActivity(new Intent(this, MainActivity.class)));
+
+            // 彩蛋:连点 5 下标题,显示高级模式入口(平时隐藏)。
+            TextView tvTitle = findViewById(R.id.tv_title);
+            tvTitle.setOnClickListener(v -> {
+                mTitleTaps++;
+                if (mTitleTaps >= 5) {
+                    mTitleTaps = 0;
+                    TextView advanced = findViewById(R.id.btn_advanced);
+                    advanced.setVisibility(View.VISIBLE);
+                }
+            });
         } catch (Throwable t) {
             handleThrowable(t);
         }
