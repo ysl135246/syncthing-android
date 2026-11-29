@@ -190,8 +190,7 @@ public class ReceivePickupActivity extends SyncthingActivity
     }
 
     private void startPickup() {
-        if (mPayload == null || mPhase == Phase.CONNECTING || mPhase == Phase.TRANSFERRING
-                || mPhase == Phase.DONE) {
+        if (mPayload == null || mPhase == Phase.TRANSFERRING || mPhase == Phase.DONE) {
             return;
         }
         if (!hasStoragePermission()) {
