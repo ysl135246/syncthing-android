@@ -60,6 +60,8 @@ public class ReceivePickupActivity extends SyncthingActivity
     private long mEngineWaitStart = 0;
     private PickupUtil.PickupPayload mPayload;
     private String mSenderDeviceId;
+    private long mLastPollAt = 0;
+    private long mLastPollBytes = 0;
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
 
@@ -273,6 +275,17 @@ public class ReceivePickupActivity extends SyncthingActivity
                         if (status.globalBytes > 0) {
                             int percent = (int) Math.min(100,
                                     status.inSyncBytes * 100 / status.globalBytes);
+                            long now = SystemClock.elapsedRealtime();
+                            String speedText = "--";
+                            if (mLastPollAt > 0 && now > mLastPollAt) {
+                                double secs = (now - mLastPollAt) / 1000.0;
+                                long delta = status.inSyncBytes - mLastPollBytes;
+                                if (delta > 0) {
+                                    speedText = PickupUtil.formatBytes((long) (delta / secs)) + "/s";
+                                }
+                            }
+                            mLastPollAt = now;
+                            mLastPollBytes = status.inSyncBytes;
                             mProgressBar.setProgress(percent);
                             mTvDetail.setText(getString(R.string.pickup_receive_progress_detail,
                                     PickupUtil.formatBytes(status.inSyncBytes),
@@ -280,7 +293,8 @@ public class ReceivePickupActivity extends SyncthingActivity
                             if (status.needBytes == 0 && "idle".equals(status.state)) {
                                 onReceived();
                             } else {
-                                mTvStatus.setText(getString(R.string.pickup_receive_transferring, percent));
+                                mTvStatus.setText(getString(R.string.pickup_receive_transferring_speed,
+                                        percent, speedText));
                             }
                         }
                     } catch (Exception ignored) {

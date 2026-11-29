@@ -25,6 +25,7 @@
     <string name="pickup_receive_connecting">正在连接发送方…</string>
     <string name="pickup_receive_transferring_wait">连接成功,等待文件…</string>
     <string name="pickup_receive_transferring">接收中:%1$d%%</string>
+    <string name="pickup_receive_transferring_speed">接收中:%1$d%% · %2$s</string>
     <string name="pickup_receive_progress_detail">%1$s / %2$s</string>
     <string name="pickup_receive_done">已收到 %1$d 个文件,保存在 Download/QRDrop。</string>
     <string name="pickup_receive_done_cleanup">完成并清理</string>
