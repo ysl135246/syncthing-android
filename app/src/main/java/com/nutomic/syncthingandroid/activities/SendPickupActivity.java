@@ -52,10 +52,6 @@ import java.util.Set;
  * show a pickup QR code. The receiver scans the QR code, both devices pair
  * automatically and the temporary folder/device entries are removed once
  * the transfer finished.
- *
- * The pick button is usable immediately - it does not wait for the sync
- * engine. If the engine is still starting when the files are ready, the
- * temporary folder is created as soon as the engine becomes available.
  */
 public class SendPickupActivity extends SyncthingActivity
         implements SyncthingService.OnServiceStateChangeListener {
@@ -147,14 +143,7 @@ public class SendPickupActivity extends SyncthingActivity
         mHandler.removeCallbacks(mWaitTimeoutTask);
         if (mPhase == Phase.WAITING) {
             // Nobody scanned yet, nothing transferred - clean up silently.
-            RestApi api = getApi();
-            if (api != null && mFolderId != null) {
-                api.removeFolder(mFolderId);
-                if (mReceiverDeviceId != null) {
-                    api.removeDevice(mReceiverDeviceId);
-                }
-            }
-            PickupUtil.clearDirectory(PickupUtil.getOutboxDir(this));
+            cleanupConfigAndFiles();
         }
         if (getService() != null) {
             getService().unregisterOnServiceStateChangeListener(this);
@@ -267,8 +256,10 @@ public class SendPickupActivity extends SyncthingActivity
     }
 
     /**
-     * Creates the temporary send-only folder and shows the pickup QR code.
-     * Called on the main thread after all files were copied to the outbox.
+     * Snapshot already-pending devices BEFORE the QR code is shown. The
+     * receiver can only learn about us from the QR code, so any device that
+     * becomes pending afterwards is guaranteed to be our receiver, while
+     * everything in the snapshot predates the pickup and must be ignored.
      */
     private void startPickupFolder() {
         if (mPhase != Phase.PREPARING) {
@@ -277,6 +268,37 @@ public class SendPickupActivity extends SyncthingActivity
         RestApi api = getApi();
         if (api == null) {
             // Engine is still starting - retry once it becomes active.
+            mPendingStart = true;
+            mTvStatus.setText(R.string.pickup_engine_starting);
+            return;
+        }
+        mPreExistingPending.clear();
+        new GetRequest(this, api.getUrl(), GetRequest.URI_PENDING_DEVICES, api.getApiKey(), null,
+                result -> {
+                    try {
+                        JsonObject json = new JsonParser().parse(result).getAsJsonObject();
+                        for (java.util.Map.Entry<String, JsonElement> entry : json.entrySet()) {
+                            if (entry.getKey() != null) {
+                                mPreExistingPending.add(entry.getKey());
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // Keep an empty snapshot on malformed answers.
+                    }
+                    runOnUiThread(this::createFolderAndShowQr);
+                }, error -> runOnUiThread(this::createFolderAndShowQr));
+    }
+
+    /**
+     * Creates the temporary send-only folder and shows the pickup QR code.
+     * Called on the main thread once the pending-device snapshot is taken.
+     */
+    private void createFolderAndShowQr() {
+        if (mPhase != Phase.PREPARING) {
+            return;
+        }
+        RestApi api = getApi();
+        if (api == null) {
             mPendingStart = true;
             mTvStatus.setText(R.string.pickup_engine_starting);
             return;
@@ -307,7 +329,6 @@ public class SendPickupActivity extends SyncthingActivity
             mTvFiles.setText(getString(R.string.pickup_send_files_label) + "\n"
                     + android.text.TextUtils.join("\n", mFileNames));
 
-            mPreExistingPending.clear();
             mPhase = Phase.WAITING;
             mWaitDeadline = SystemClock.elapsedRealtime() + WAIT_TIMEOUT_MS;
             mTvStatus.setText(R.string.pickup_send_wait_scan);
@@ -339,8 +360,7 @@ public class SendPickupActivity extends SyncthingActivity
     /**
      * Sender side: the receiver adds us as a device and connects. Until we
      * accept it, it shows up under /rest/cluster/pending/devices. Devices
-     * that were already pending before the pickup started are snapshotted
-     * on the first poll and never auto-accepted.
+     * from the pre-QR snapshot are ignored.
      */
     private void queryPendingDevices() {
         final RestApi api = getApi();
@@ -354,15 +374,12 @@ public class SendPickupActivity extends SyncthingActivity
                     }
                     try {
                         JsonObject json = new JsonParser().parse(result).getAsJsonObject();
-                        boolean snapshotTaken = !mPreExistingPending.isEmpty();
-                        Set<String> seenNow = new HashSet<>();
                         String candidate = null;
                         for (java.util.Map.Entry<String, JsonElement> entry : json.entrySet()) {
                             String deviceId = entry.getKey();
                             if (deviceId == null) {
                                 continue;
                             }
-                            seenNow.add(deviceId);
                             if (deviceId.equals(mSenderDeviceId) || mPreExistingPending.contains(deviceId)) {
                                 continue;
                             }
@@ -377,9 +394,7 @@ public class SendPickupActivity extends SyncthingActivity
                                 candidate = deviceId;
                             }
                         }
-                        if (!snapshotTaken) {
-                            mPreExistingPending.addAll(seenNow);
-                        } else if (candidate != null) {
+                        if (candidate != null) {
                             acceptReceiver(candidate);
                         }
                     } catch (Exception ignored) {
@@ -461,15 +476,47 @@ public class SendPickupActivity extends SyncthingActivity
         }, 3000);
     }
 
+    /**
+     * Removes the temporary folder and device entries. The REST calls can
+     * fail while the engine is still starting (this is exactly what left a
+     * stuck 0% folder behind in an earlier build), so removal is retried on
+     * a background thread until the folder is confirmed gone. Files are
+     * only cleared after a confirmed removal - anything left over is mopped
+     * up by the home screen orphan sweep on the next app launch.
+     */
     private void cleanupConfigAndFiles() {
-        RestApi api = getApi();
-        if (api != null && mFolderId != null) {
-            api.removeFolder(mFolderId);
-            if (mReceiverDeviceId != null) {
-                api.removeDevice(mReceiverDeviceId);
+        final String folderId = mFolderId;
+        final String receiverId = mReceiverDeviceId;
+        final SendPickupActivity activity = this;
+        new Thread(() -> {
+            RestApi api = getApi();
+            boolean removed = false;
+            for (int i = 0; i < 6 && !removed; i++) {
+                if (api != null && folderId != null) {
+                    try {
+                        api.removeFolder(folderId);
+                        if (receiverId != null) {
+                            api.removeDevice(receiverId);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        removed = (api.getFolderByID(folderId) == null);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (!removed) {
+                    try {
+                        Thread.sleep(2000);
+                    } catch (InterruptedException ignored) {
+                    }
+                    api = getApi();
+                }
             }
-        }
-        PickupUtil.clearDirectory(PickupUtil.getOutboxDir(this));
+            if (removed) {
+                PickupUtil.clearDirectory(PickupUtil.getOutboxDir(activity));
+            }
+        }).start();
     }
 
     private void cleanupAndFinish(String toastMessage) {
@@ -481,8 +528,7 @@ public class SendPickupActivity extends SyncthingActivity
     }
 
     private void updateUi() {
-        boolean idle = mPhase == Phase.IDLE;
-        mBtnPick.setEnabled(idle);
+        mBtnPick.setEnabled(mPhase == Phase.IDLE);
         mBtnCancel.setVisibility(
                 (mPhase == Phase.WAITING || mPhase == Phase.TRANSFERRING) ? View.VISIBLE : View.GONE);
         mImgQr.setVisibility(mPhase == Phase.WAITING ? View.VISIBLE : View.INVISIBLE);

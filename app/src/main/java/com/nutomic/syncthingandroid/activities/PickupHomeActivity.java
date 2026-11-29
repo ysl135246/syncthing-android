@@ -1,10 +1,12 @@
 package com.nutomic.syncthingandroid.activities;
 
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.IBinder;
 import android.util.Log;
 import android.widget.Button;
 import android.widget.TextView;
@@ -13,10 +15,14 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.preference.PreferenceManager;
 
 import com.nutomic.syncthingandroid.R;
+import com.nutomic.syncthingandroid.model.Device;
+import com.nutomic.syncthingandroid.model.Folder;
 import com.nutomic.syncthingandroid.onboarding.OnboardingActivity;
 import com.nutomic.syncthingandroid.service.Constants;
+import com.nutomic.syncthingandroid.service.RestApi;
 import com.nutomic.syncthingandroid.service.SyncthingService;
 import com.nutomic.syncthingandroid.util.PermissionUtil;
+import com.nutomic.syncthingandroid.util.PickupUtil;
 
 import java.io.File;
 import java.io.FileWriter;
@@ -29,17 +35,19 @@ import java.util.Locale;
  * launch. The full Syncthing folder-sync UI stays available behind the
  * "advanced mode" entry for power users.
  *
- * Also carries a lightweight crash reporter: uncaught exceptions are
- * appended to Download/qrdrop_crash.txt so startup problems can be
- * diagnosed on real devices.
+ * Also carries a lightweight crash reporter plus an orphan sweep: leftover
+ * temporary pickup folders/devices from crashed or cancelled sessions are
+ * removed on every launch once the engine is active.
  */
-public class PickupHomeActivity extends ThemedAppCompatActivity {
+public class PickupHomeActivity extends SyncthingActivity
+        implements SyncthingService.OnServiceStateChangeListener {
 
     private static final String TAG = "PickupHomeActivity";
     private static final String CRASH_FILE_NAME = "qrdrop_crash.txt";
 
     private static String sLastCrash = null;
     private static boolean sCrashDialogShown = false;
+    private static boolean sOrphanSweepDone = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -67,6 +75,62 @@ public class PickupHomeActivity extends ThemedAppCompatActivity {
         } catch (Throwable t) {
             handleThrowable(t);
         }
+    }
+
+    @Override
+    public void onServiceConnected(ComponentName componentName, IBinder iBinder) {
+        super.onServiceConnected(componentName, iBinder);
+        getService().registerOnServiceStateChangeListener(this);
+    }
+
+    @Override
+    public void onServiceDisconnected(ComponentName componentName) {
+        if (getService() != null) {
+            getService().unregisterOnServiceStateChangeListener(this);
+        }
+        super.onServiceDisconnected(componentName);
+    }
+
+    @Override
+    public void onServiceStateChange(SyncthingService.State currentState) {
+        if (currentState == SyncthingService.State.ACTIVE) {
+            sweepOrphans();
+        }
+    }
+
+    /**
+     * Removes leftover temporary pickup folders/devices from crashed or
+     * cancelled sessions. Only touches folders with the "pickup-" id prefix
+     * and devices named "码传*", so user-created sync folders are safe.
+     */
+    private void sweepOrphans() {
+        if (sOrphanSweepDone) {
+            return;
+        }
+        sOrphanSweepDone = true;
+        new Thread(() -> {
+            try {
+                RestApi api = getApi();
+                if (api == null) {
+                    return;
+                }
+                String brand = "码传";
+                for (Folder f : api.getFolders()) {
+                    if (f.id != null && f.id.startsWith("pickup-")) {
+                        api.removeFolder(f.id);
+                    }
+                }
+                for (Device d : api.getDevices(false)) {
+                    if (d.name != null && d.name.startsWith(brand)) {
+                        api.removeDevice(d.deviceID);
+                    }
+                }
+                PickupUtil.clearDirectory(PickupUtil.getOutboxDir(this));
+                Log.i(TAG, "Orphan sweep completed");
+            } catch (Throwable t) {
+                Log.w(TAG, "Orphan sweep failed: " + t);
+            }
+        }).start();
     }
 
     @Override

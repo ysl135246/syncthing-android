@@ -55,7 +55,6 @@ public class ReceivePickupActivity extends SyncthingActivity
     private enum Phase { IDLE, SCANNING, CONNECTING, TRANSFERRING, DONE }
 
     private Phase mPhase = Phase.IDLE;
-    private boolean mScanStarted = false;
     private boolean mPendingPickup = false;
     private PickupUtil.PickupPayload mPayload;
     private String mSenderDeviceId;
@@ -163,7 +162,8 @@ public class ReceivePickupActivity extends SyncthingActivity
     }
 
     private void startPickup() {
-        if (mPayload == null || mPhase == Phase.CONNECTING || mPhase == Phase.TRANSFERRING) {
+        if (mPayload == null || mPhase == Phase.CONNECTING || mPhase == Phase.TRANSFERRING
+                || mPhase == Phase.DONE) {
             return;
         }
         if (!hasStoragePermission()) {
@@ -274,18 +274,48 @@ public class ReceivePickupActivity extends SyncthingActivity
     }
 
     /**
-     * Removes the temporary device and folder config. The received files
-     * stay in Download/QRDrop.
+     * Removes the temporary device and folder config. The REST calls can
+     * fail while the engine is still starting, so removal is retried on a
+     * background thread. The received files stay in Download/QRDrop.
      */
     private void cleanupConfig() {
-        RestApi api = getApi();
-        if (api != null && mPayload != null) {
-            if (mSenderDeviceId != null) {
-                api.removeDevice(mSenderDeviceId);
+        final PickupUtil.PickupPayload payload = mPayload;
+        final String senderId = mSenderDeviceId;
+        final ReceivePickupActivity activity = this;
+        new Thread(() -> {
+            RestApi api = getApi();
+            boolean removed = false;
+            for (int i = 0; i < 6 && !removed; i++) {
+                if (api != null && payload != null) {
+                    try {
+                        if (senderId != null) {
+                            api.removeDevice(senderId);
+                        }
+                        api.removeFolder(payload.folderId);
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        removed = (api.getFolderByID(payload.folderId) == null);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (!removed) {
+                    try {
+                        Thread.sleep(2000);
+                    } catch (InterruptedException ignored) {
+                    }
+                    api = getApi();
+                }
             }
-            api.removeFolder(mPayload.folderId);
-        }
-        Toast.makeText(this, R.string.pickup_receive_cleaned, Toast.LENGTH_LONG).show();
-        finish();
+            if (removed) {
+                activity.runOnUiThread(() -> {
+                    Toast.makeText(activity, R.string.pickup_receive_cleaned, Toast.LENGTH_LONG).show();
+                    activity.finish();
+                });
+            } else {
+                // Anything left over is mopped up by the home orphan sweep.
+                activity.runOnUiThread(activity::finish);
+            }
+        }).start();
     }
 }
