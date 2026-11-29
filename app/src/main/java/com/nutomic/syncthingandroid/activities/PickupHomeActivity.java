@@ -19,6 +19,7 @@ import java.io.File;
 import java.io.FileWriter;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Locale;
 
 /**
  * "码传" home screen: the simple send/receive entry point shown on app
